@@ -5,7 +5,7 @@
 //! - プロセス監視: exe 名がフォアグラウンドの間 `on_fg` プロファイルを適用し、
 //!   外れたら `on_leave` を適用する (procmon.rs が ~1 秒おきに評価)。
 
-use crate::app::Shell;
+use crate::app::{PopItem, Shell};
 use crate::prefs::SavedProfile;
 use crate::ui::{self, Btn};
 use crate::{procmon, theme};
@@ -65,15 +65,35 @@ fn dev_list(shell: &Shell) -> Vec<(DeviceId, String)> {
         .collect()
 }
 
-/// 選択チップの行 (デバイス/プロファイル選択用)。
-fn chips_row(
-    id_prefix: &str,
+const RULE_FIELD_WIDTH: f32 = 304.;
+
+fn rule_select(
+    id: &str,
     items: &[String],
     sel: usize,
+    empty: &str,
     cx: &mut Context<Shell>,
-    on: Rc<dyn Fn(&mut Shell, usize, &mut Context<Shell>)>,
-) -> Div {
-    chips_row_impl(id_prefix, items, |i| i == sel, cx, on)
+    on: impl Fn(&mut Shell, usize, &mut Context<Shell>) + 'static,
+) -> AnyElement {
+    let Some(current) = items.get(sel) else {
+        return ui::faint(empty.to_string())
+            .w(px(RULE_FIELD_WIDTH))
+            .into_any_element();
+    };
+    let options = items
+        .iter()
+        .enumerate()
+        .map(|(i, name)| PopItem::new(name.clone(), i == sel))
+        .collect();
+    ui::select(
+        id,
+        options,
+        current,
+        RULE_FIELD_WIDTH,
+        cx,
+        move |this, i, _, cx| on(this, i, cx),
+    )
+    .into_any_element()
 }
 
 /// 複数選択チップの行 (新規プロファイルの対象デバイス用)。
@@ -84,20 +104,14 @@ fn chips_row_multi(
     cx: &mut Context<Shell>,
     on: Rc<dyn Fn(&mut Shell, usize, &mut Context<Shell>)>,
 ) -> Div {
-    chips_row_impl(id_prefix, items, |i| sel.contains(&i), cx, on)
-}
-
-fn chips_row_impl(
-    id_prefix: &str,
-    items: &[String],
-    is_sel: impl Fn(usize) -> bool,
-    cx: &mut Context<Shell>,
-    on: Rc<dyn Fn(&mut Shell, usize, &mut Context<Shell>)>,
-) -> Div {
     let p = theme::pal();
-    let mut row = div().flex().flex_wrap().gap(px(6.));
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .max_w(px(RULE_FIELD_WIDTH));
     for (i, label) in items.iter().enumerate() {
-        let on_i = is_sel(i);
+        let on_i = sel.contains(&i);
         let on2 = on.clone();
         row = row.child(
             div()
@@ -702,47 +716,50 @@ impl Shell {
             .child(ui::row(
                 "対象デバイス",
                 None,
-                div().child(chips_row(
+                rule_select(
                     "rule-dev",
                     &dev_names,
                     rule_dev_sel,
+                    "対応デバイスがありません",
                     cx,
-                    Rc::new(|this, i, cx| {
+                    |this, i, cx| {
                         this.auto_form.rule_dev = i;
                         // デバイスが変わったらプロファイル選択をリセット。
                         this.auto_form.rule_fg = usize::MAX;
                         this.auto_form.rule_leave = usize::MAX;
                         cx.notify();
-                    }),
-                )),
+                    },
+                ),
             ))
             .child(ui::row(
                 "前面になったら適用",
                 None,
-                div().child(chips_row(
+                rule_select(
                     "rule-fg",
                     &fg_items,
                     fg_sel,
+                    "設定プロファイルがありません",
                     cx,
-                    Rc::new(|this, i, cx| {
+                    |this, i, cx| {
                         this.auto_form.rule_fg = i;
                         cx.notify();
-                    }),
-                )),
+                    },
+                ),
             ))
             .child(ui::row(
                 "前面を外れたら適用",
                 Some("「なし」なら何もしない (手動で戻す)"),
-                div().child(chips_row(
+                rule_select(
                     "rule-leave",
                     &leave_items,
                     leave_sel,
+                    "なし",
                     cx,
-                    Rc::new(|this, i, cx| {
+                    |this, i, cx| {
                         this.auto_form.rule_leave = i;
                         cx.notify();
-                    }),
-                )),
+                    },
+                ),
             ))
             .child(ui::row_first(
                 if editing.is_some() {
