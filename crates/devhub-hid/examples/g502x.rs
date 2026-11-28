@@ -22,6 +22,13 @@ fn main() -> HubResult<()> {
         original.settings.get("polling_wired"),
         mouse.buttons.len()
     );
+    if std::env::args().any(|arg| arg == "--stress-read") {
+        for _ in 0..64 {
+            driver.read()?;
+        }
+        println!("64 repeated reads completed on the same driver.");
+        return Ok(());
+    }
     if !std::env::args().any(|arg| arg == "--verify-write") {
         return Ok(());
     }

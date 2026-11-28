@@ -869,8 +869,12 @@ impl Shell {
     }
 
     pub fn toast(&mut self, msg: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        let msg = msg.into();
+        if error && self.toasts.iter().any(|toast| toast.error && toast.msg == msg) {
+            return;
+        }
         self.toasts.push(Toast {
-            msg: msg.into(),
+            msg,
             error,
             born: Instant::now(),
         });

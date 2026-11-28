@@ -3,6 +3,8 @@ use crate::transport::Channel;
 use crate::Watcher;
 use devhub_core::backend::{DeviceDriver, HubError, HubEvent, HubResult};
 use devhub_core::model::*;
+use std::cell::Cell;
+use std::ffi::CString;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
@@ -62,19 +64,43 @@ type Sector = [u8; SECTOR_SIZE];
 
 struct Hidpp {
     channel: Channel,
+    interrupted: Cell<bool>,
 }
 
 impl Hidpp {
+    fn new(channel: Channel) -> Self {
+        Self {
+            channel,
+            interrupted: Cell::new(false),
+        }
+    }
+
     fn call(&self, feature: u8, function: u8, params: &[u8]) -> HubResult<[u8; 16]> {
         let address = function << 4 | SOFTWARE_ID;
         let mut body = [0; 19];
         body[..3].copy_from_slice(&[TARGET, feature, address]);
         body[3..3 + params.len()].copy_from_slice(params);
-        self.channel.send_report(LONG_REPORT, &body)?;
+        self.channel
+            .send_report(LONG_REPORT, &body)
+            .map_err(|error| {
+                self.interrupted.set(true);
+                match error {
+                    HubError::Io(ref message)
+                        if message.contains("hid_write/WaitForSingleObject")
+                            && message.contains("0x000003E5") =>
+                    {
+                        HubError::Io("G502 X の HID 送信タイムアウト (0x000003E5)".into())
+                    }
+                    _ => error,
+                }
+            })?;
         let deadline = Instant::now() + Duration::from_millis(600);
         while Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let response = self.channel.recv(remaining.as_millis().max(1) as i32)?;
+            let response = self
+                .channel
+                .recv(remaining.as_millis().max(1) as i32)
+                .inspect_err(|_| self.interrupted.set(true))?;
             if response.starts_with(&[LONG_REPORT, TARGET, feature, address]) {
                 return response
                     .get(4..20)
@@ -88,6 +114,7 @@ impl Hidpp {
                 )));
             }
         }
+        self.interrupted.set(true);
         Err(protocol("HID++ 応答タイムアウト"))
     }
 
@@ -119,8 +146,42 @@ impl Hidpp {
     }
 }
 
+struct Connection {
+    path: CString,
+    hid: Option<Hidpp>,
+}
+
+impl Connection {
+    fn exchange<T>(&mut self, operation: impl FnOnce(&Hidpp) -> HubResult<T>) -> HubResult<T> {
+        if self.hid.is_none() {
+            let api = crate::transport::open()?;
+            let device = api
+                .open_path(&self.path)
+                .map_err(|e| HubError::Io(format!("G502 X の再接続に失敗: {e}")))?;
+            self.hid = Some(Hidpp::new(Channel::open(device, 20, 20)));
+        }
+        let hid = self.hid.as_ref().expect("HID handle was opened");
+        let result = operation(hid);
+        if hid.interrupted.get() {
+            // The mouse may still have processed the report after the host timed out.
+            // Invalidate the handle without retrying a possibly completed write.
+            self.hid = None;
+        }
+        result
+    }
+
+    fn read<T>(&mut self, operation: impl Fn(&Hidpp) -> HubResult<T>) -> HubResult<T> {
+        let result = self.exchange(&operation);
+        if result.is_err() && self.hid.is_none() {
+            self.exchange(operation)
+        } else {
+            result
+        }
+    }
+}
+
 struct G502x {
-    hid: Mutex<Hidpp>,
+    connection: Mutex<Connection>,
     info: DeviceInfo,
     caps: Capabilities,
     onboard: u8,
@@ -130,12 +191,11 @@ struct G502x {
 
 pub(crate) fn open(
     device: hidapi::HidDevice,
+    path: CString,
     mut info: DeviceInfo,
     events: Option<Watcher>,
 ) -> HubResult<Arc<dyn DeviceDriver>> {
-    let hid = Hidpp {
-        channel: Channel::open(device, 20, 20),
-    };
+    let hid = Hidpp::new(Channel::open(device, 20, 20));
     let dpi = hid.feature(0x2201)?;
     let rate = hid.feature(0x8060)?;
     let onboard = hid.feature(0x8100)?;
@@ -224,7 +284,10 @@ pub(crate) fn open(
             .collect(),
     ));
     let driver = Arc::new(G502x {
-        hid: Mutex::new(hid),
+        connection: Mutex::new(Connection {
+            path,
+            hid: Some(hid),
+        }),
         info,
         caps,
         onboard,
@@ -347,21 +410,25 @@ impl G502x {
             .name("g502x-state".into())
             .spawn(move || {
                 let mut last = None;
+                let mut disconnected = false;
                 loop {
                     std::thread::sleep(Duration::from_secs(2));
                     let Some(driver) = weak.upgrade() else { break };
-                    let current = driver
-                        .hid
-                        .try_lock()
-                        .ok()
-                        .and_then(|hid| driver.selected(&hid).ok());
-                    if let Some(current) = current {
-                        if last
-                            .replace(current)
-                            .is_some_and(|previous| previous != current)
-                        {
-                            notify(HubEvent::StateChanged(driver.info.id.clone()));
-                        }
+                    let current = {
+                        let Ok(mut connection) = driver.connection.try_lock() else {
+                            continue;
+                        };
+                        connection.exchange(|hid| driver.selected(hid))
+                    };
+                    let Ok(current) = current else {
+                        disconnected = true;
+                        continue;
+                    };
+                    let changed = last
+                        .replace(current)
+                        .is_some_and(|previous| previous != current);
+                    if std::mem::take(&mut disconnected) || changed {
+                        notify(HubEvent::StateChanged(driver.info.id.clone()));
                     }
                 }
             });
@@ -463,12 +530,44 @@ mod tests {
         reply[3..7].copy_from_slice(&[SOFTWARE_ID, 0x12, 0, 2]);
         channel.mock_reply(&reply);
 
-        let hid = Hidpp { channel };
+        let hid = Hidpp::new(channel);
         assert_eq!(hid.feature(0x2201).unwrap(), 0x12);
         assert_eq!(
             &hid.channel.mock_sent()[0][..6],
             &[0x11, 0xff, 0, SOFTWARE_ID, 0x22, 1]
         );
+    }
+
+    #[test]
+    fn invalidates_handle_after_an_interrupted_command_without_replaying_it() {
+        let channel = Channel::mock();
+        let mut response = [0; 20];
+        response[..6].copy_from_slice(&[0x11, 0xff, 0xff, 0x14, SOFTWARE_ID, 2]);
+        channel.mock_reply(&response);
+        let mut connection = Connection {
+            path: CString::new("mock-g502x").unwrap(),
+            hid: Some(Hidpp::new(channel)),
+        };
+        let mut attempted = 0;
+        let result = connection.exchange(|hid| {
+            attempted += 1;
+            hid.call(0x14, 0, &[])
+        });
+        assert!(result.is_err());
+        assert!(
+            connection.hid.is_some(),
+            "a HID++ error is still a valid reply"
+        );
+        let result = connection.exchange(|hid| {
+            attempted += 1;
+            hid.call(0x14, 7, &[0; 16])
+        });
+        assert!(result.is_err());
+        assert!(
+            connection.hid.is_none(),
+            "a missing reply invalidates the handle"
+        );
+        assert_eq!(attempted, 2, "an interrupted write cannot be replayed");
     }
 
     #[test]
@@ -497,23 +596,15 @@ mod tests {
     }
 }
 
-impl DeviceDriver for G502x {
-    fn info(&self) -> DeviceInfo {
-        self.info.clone()
-    }
-    fn caps(&self) -> Capabilities {
-        self.caps.clone()
-    }
-
-    fn read(&self) -> HubResult<DeviceState> {
-        let hid = self.hid.lock().unwrap_or_else(|p| p.into_inner());
-        let (address, stage) = self.selected(&hid)?;
+impl G502x {
+    fn read_state(&self, hid: &Hidpp) -> HubResult<DeviceState> {
+        let (address, stage) = self.selected(hid)?;
         let profile = self
             .profiles
             .iter()
             .position(|&value| value == address)
             .ok_or(HubError::Unsupported("現在のプロファイルは編集対象外です"))?;
-        let sector = self.read_sector(&hid, address)?;
+        let sector = self.read_sector(hid, address)?;
         let stages: Vec<_> = dpi_values(&sector)
             .take_while(|&dpi| dpi > 0)
             .map(|x| DpiStage {
@@ -563,12 +654,11 @@ impl DeviceDriver for G502x {
         })
     }
 
-    fn apply(&self, change: &Change) -> HubResult<()> {
-        let hid = self.hid.lock().unwrap_or_else(|p| p.into_inner());
+    fn apply_change(&self, hid: &Hidpp, change: &Change) -> HubResult<()> {
         if hid.call(self.onboard, 2, &[])?[0] != ONBOARD {
             return Err(HubError::Unsupported("G502 X のオンボードメモリモード"));
         }
-        let (address, stage) = self.selected(&hid)?;
+        let (address, stage) = self.selected(hid)?;
         if let Change::Profile(index) = change {
             let target = self
                 .profiles
@@ -576,7 +666,7 @@ impl DeviceDriver for G502x {
                 .ok_or_else(|| HubError::Invalid("プロファイル番号".into()))?;
             if *target != address {
                 hid.call(self.onboard, 3, &target.to_be_bytes())?;
-                if self.selected(&hid)?.0 != *target {
+                if self.selected(hid)?.0 != *target {
                     return Err(protocol("オンボードプロファイルを切り替えられませんでした"));
                 }
             }
@@ -585,7 +675,7 @@ impl DeviceDriver for G502x {
         if !self.profiles.contains(&address) {
             return Err(HubError::Unsupported("現在のプロファイルは編集対象外です"));
         }
-        let before = self.read_sector(&hid, address)?;
+        let before = self.read_sector(hid, address)?;
         let mut after = before;
         let mut active = stage;
         match change {
@@ -619,7 +709,7 @@ impl DeviceDriver for G502x {
                 if *index >= dpi_values(&before).take_while(|&dpi| dpi > 0).count() {
                     return Err(HubError::Invalid("DPI ステージ番号".into()));
                 }
-                return self.set_stage(&hid, *index as u8);
+                return self.set_stage(hid, *index as u8);
             }
             Change::Setting {
                 id,
@@ -651,11 +741,35 @@ impl DeviceDriver for G502x {
             }
             _ => return Err(HubError::Unsupported("G502 X の設定")),
         }
-        if self.selected(&hid)?.0 != address {
+        if self.selected(hid)?.0 != address {
             return Err(HubError::Invalid(
                 "編集中にプロファイルが切り替わりました".into(),
             ));
         }
-        self.commit(&hid, address, &before, after, active)
+        self.commit(hid, address, &before, after, active)
+    }
+}
+
+impl DeviceDriver for G502x {
+    fn info(&self) -> DeviceInfo {
+        self.info.clone()
+    }
+
+    fn caps(&self) -> Capabilities {
+        self.caps.clone()
+    }
+
+    fn read(&self) -> HubResult<DeviceState> {
+        self.connection
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .read(|hid| self.read_state(hid))
+    }
+
+    fn apply(&self, change: &Change) -> HubResult<()> {
+        self.connection
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .exchange(|hid| self.apply_change(hid, change))
     }
 }
