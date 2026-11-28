@@ -195,6 +195,7 @@ pub struct Drag {
     pub apply: CbF,
     /// 縦方向のドラッグ (トラベル図)。
     pub vertical: bool,
+    pub commit_on_release: bool,
     /// 2D ドラッグ (EQ グラフ)。Some なら `apply` の代わりにこちらを呼ぶ。
     pub xy: Option<CbXY>,
 }
@@ -1211,6 +1212,7 @@ impl Shell {
         &mut self,
         rect: &str,
         vertical: bool,
+        commit_on_release: bool,
         apply: CbF,
         pos: Point<Pixels>,
         cx: &mut Context<Self>,
@@ -1219,9 +1221,10 @@ impl Shell {
             rect: rect.into(),
             apply,
             vertical,
+            commit_on_release,
             xy: None,
         });
-        self.drag_to(pos, cx);
+        self.drag_to(pos, false, cx);
     }
 
     /// 2D ドラッグを始める (`f` は x, y = 0..1 で呼ばれる。y は上が 1)。
@@ -1236,13 +1239,18 @@ impl Shell {
             rect: rect.into(),
             apply: Rc::new(|_, _, _| {}),
             vertical: false,
+            commit_on_release: false,
             xy: Some(f),
         });
-        self.drag_to(pos, cx);
+        self.drag_to(pos, false, cx);
     }
 
-    fn drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag_to(&mut self, pos: Point<Pixels>, releasing: bool, cx: &mut Context<Self>) {
         let Some(d) = &self.drag else { return };
+        if d.commit_on_release != releasing {
+            cx.notify();
+            return;
+        }
         let Some(r) = motion::rect(&d.rect) else {
             return;
         };
@@ -1260,6 +1268,13 @@ impl Shell {
         };
         let f = d.apply.clone();
         f(self, t, cx);
+        cx.notify();
+    }
+
+    fn finish_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        motion::set_down(false);
+        self.drag_to(pos, true, cx);
+        self.drag = None;
         cx.notify();
     }
 
@@ -2221,7 +2236,7 @@ impl Render for Shell {
                     cx.notify();
                 }
                 if this.drag.is_some() {
-                    this.drag_to(e.position, cx);
+                    this.drag_to(e.position, false, cx);
                 }
             }))
             .on_mouse_down(
@@ -2233,19 +2248,11 @@ impl Render for Shell {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    motion::set_down(false);
-                    this.drag = None;
-                    cx.notify();
-                }),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    motion::set_down(false);
-                    this.drag = None;
-                    cx.notify();
-                }),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .child(motion::track("root-size"))
             // 壁紙

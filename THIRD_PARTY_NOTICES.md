@@ -29,3 +29,11 @@ with MIT terms for icons derived from Feather). See `licenses/lucide-LICENSE`.
 The repository documents observed protocol behavior and includes device
 report captures used as test fixtures. Copies of vendor web bundles and
 extracted source files are kept outside the tracked source tree.
+
+## Logitech HID++
+
+The wired G502 X implementation uses the public protocol references below and was
+verified against a physical G502 X. No Logitech G HUB binaries or assets are included.
+
+- [Logitech HID++ 2.0 documentation](https://github.com/Logitech/cpg-docs/tree/master/hidpp20)
+- [libratbag HID++ feature and profile definitions](https://github.com/libratbag/libratbag/blob/master/src/hidpp20.h)

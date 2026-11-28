@@ -1,5 +1,8 @@
 # Device HUB
 
+このフォークでは Logicool G502 X 有線版に対応しています。
+[HID++ の確認結果と使い方](docs/G502_X.md)
+
 **マウス・磁気スイッチキーボード・USB DAC を、ブラウザを開き続けずに設定する Windows ネイティブアプリです。**
 
 **[English](README.md)** | **日本語**

@@ -268,6 +268,7 @@ pub fn caps(model: &LamzuModel, transport: Transport, sensor: u8) -> Capabilitie
             max_stages: 5,
             xy_split: true,
             stage_colors: true,
+            dpi_commit_on_release: false,
             stage_toggle: false,
             buttons: ["左クリック", "右クリック", "ホイールクリック", "戻る", "進む"]
                 .iter()

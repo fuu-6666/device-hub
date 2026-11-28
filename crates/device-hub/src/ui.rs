@@ -503,7 +503,7 @@ pub fn slider(
     cx: &mut Context<Shell>,
     f: impl Fn(&mut Shell, f32, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
-    slider_curve(id, value, min, max, step, 1., color, cx, f)
+    slider_curve(id, value, min, max, step, 1., color, false, cx, f)
 }
 
 /// `gamma` > 1 で低い値ほど細かく動かせる (DPI など桁が広い値)。
@@ -515,13 +515,21 @@ pub fn slider_curve(
     step: f32,
     gamma: f32,
     color: Option<Hsla>,
+    commit_on_release: bool,
     cx: &mut Context<Shell>,
     f: impl Fn(&mut Shell, f32, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
     let p = theme::pal();
     let rect_key = format!("sl:{id}");
     let dragging = motion::is_down() && motion::hovered(&format!("slh:{id}"));
-    let t = if max > min {
+    let preview = if commit_on_release && dragging {
+        motion::rect(&rect_key).map(|r| ((motion::pointer()[0] - r[0]) / r[2].max(1.)).clamp(0., 1.))
+    } else {
+        None
+    };
+    let t = if let Some(preview) = preview {
+        preview
+    } else if max > min {
         ((value - min) / (max - min)).clamp(0., 1.).powf(1. / gamma)
     } else {
         0.
@@ -650,7 +658,7 @@ pub fn slider_curve(
             MouseButton::Left,
             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                 motion::set_down(true);
-                this.begin_drag(&rk, false, apply.clone(), e.position, cx);
+                this.begin_drag(&rk, false, commit_on_release, apply.clone(), e.position, cx);
             }),
         )
 }

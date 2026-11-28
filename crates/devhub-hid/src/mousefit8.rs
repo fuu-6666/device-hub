@@ -1350,6 +1350,7 @@ fn build_caps(info: &DeviceInfo, m: &R8Model) -> Capabilities {
             dpi_min: 50,
             dpi_max: m.dpi_max,
             dpi_step: if m.sensor_3955 { 1 } else { 50 },
+            dpi_commit_on_release: false,
             min_stages: 1,
             max_stages: m.max_stages,
             xy_split: true,

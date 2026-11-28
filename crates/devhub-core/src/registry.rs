@@ -30,6 +30,20 @@ pub struct KnownDevice {
     pub verified: bool,
 }
 
+const G502_X: KnownDevice = KnownDevice {
+    vid: 0x046d,
+    pid: 0xc099,
+    usage_page: Some(0xff00),
+    usage: Some(0x02),
+    kind: DeviceKind::Mouse,
+    vendor: "Logicool",
+    model: "g502-x",
+    name: "G502 X",
+    transport: Transport::Wired,
+    driver: DriverKind::Logitech,
+    verified: true,
+};
+
 const fn mf(
     pid: u16,
     model: &'static str,
@@ -58,6 +72,7 @@ const fn mf(
 /// `PIDWired` / `PIDWireless` / `PIDWireless4K8K` から。usage_page/usage は
 /// HTS Plus Pro 実機 (0xFF02 / 0x02) と同じと仮定 — **他機種は実機で要確認**。
 pub const KNOWN: &[KnownDevice] = &[
+    G502_X,
     // ---------------------------------------------------------------- キーボード
     KnownDevice {
         vid: 0x1CA6,

@@ -405,6 +405,7 @@ impl Shell {
             step,
             2.4,
             Some(color),
+            mc.dpi_commit_on_release,
             cx,
             move |this, v, cx| {
                 let mut s = stages_x.clone();
@@ -486,6 +487,7 @@ impl Shell {
                         step,
                         2.4,
                         Some(color),
+                        mc.dpi_commit_on_release,
                         cx,
                         move |this, v, cx| {
                             let mut s = stages_y.clone();

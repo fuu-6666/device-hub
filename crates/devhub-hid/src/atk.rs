@@ -521,6 +521,7 @@ fn build_caps() -> Capabilities {
             dpi_min: 50,
             dpi_max: 42000,
             dpi_step: 1,
+            dpi_commit_on_release: false,
             min_stages: 1,
             max_stages: 8,
             xy_split: true,
