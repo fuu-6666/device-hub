@@ -21,9 +21,18 @@ use crate::prefs::ProcRule;
 use devhub_core::{Change, DeviceId};
 use gpui_kit::prelude::*;
 
-/// 前面ウィンドウの exe 名 (小文字・拡張子つき)。
-#[cfg(windows)]
+/// 前面ウィンドウの実行ファイルパス。
 pub fn foreground_app_path() -> Option<String> {
+    foreground_process_path(false)
+}
+
+/// ルール登録用。Device HUB 自身のウィンドウは対象にしない。
+pub fn foreground_external_app_path() -> Option<String> {
+    foreground_process_path(true)
+}
+
+#[cfg(windows)]
+fn foreground_process_path(exclude_current_process: bool) -> Option<String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -37,7 +46,7 @@ pub fn foreground_app_path() -> Option<String> {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
+        if pid == 0 || (exclude_current_process && pid == std::process::id()) {
             return None;
         }
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -65,7 +74,7 @@ pub fn foreground_app() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub fn foreground_app_path() -> Option<String> {
+fn foreground_process_path(_exclude_current_process: bool) -> Option<String> {
     None
 }
 

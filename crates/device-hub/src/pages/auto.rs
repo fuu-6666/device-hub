@@ -5,7 +5,7 @@
 //! - プロセス監視: exe 名がフォアグラウンドの間 `on_fg` プロファイルを適用し、
 //!   外れたら `on_leave` を適用する (procmon.rs が ~1 秒おきに評価)。
 
-use crate::app::{PopItem, Shell};
+use crate::app::{PopItem, Route, Shell};
 use crate::prefs::SavedProfile;
 use crate::ui::{self, Btn};
 use crate::{procmon, theme};
@@ -13,6 +13,7 @@ use devhub_core::DeviceId;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// 新規プロファイル/ルール作成フォームの選択状態。
 pub struct AutoForm {
@@ -26,6 +27,8 @@ pub struct AutoForm {
     pub rule_leave: usize,
     /// 編集中のルール (Some ならフォームは更新モード)。
     pub edit_rule: Option<usize>,
+    /// 前面に切り替える猶予時間中。
+    capturing_foreground: bool,
 }
 
 impl Default for AutoForm {
@@ -36,6 +39,7 @@ impl Default for AutoForm {
             rule_fg: usize::MAX,
             rule_leave: usize::MAX,
             edit_rule: None,
+            capturing_foreground: false,
         }
     }
 }
@@ -143,6 +147,43 @@ fn chips_row_multi(
 }
 
 impl Shell {
+    fn capture_foreground(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auto_form.capturing_foreground {
+            return;
+        }
+        let edit_rule = self.auto_form.edit_rule;
+        let input = self.input_value("auto-proc-name", cx);
+        self.auto_form.capturing_foreground = true;
+        self.toast("3秒以内に対象アプリを前面にしてください", false, cx);
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Shell>, cx: &mut AsyncWindowContext| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.auto_form.capturing_foreground = false;
+                    cx.notify();
+                    if !matches!(this.route, Route::Auto)
+                        || this.auto_form.edit_rule != edit_rule
+                        || this.input_value("auto-proc-name", cx) != input
+                    {
+                        return;
+                    }
+                    if let Some(path) = procmon::foreground_external_app_path() {
+                        this.set_input("auto-proc-name", &path, window, cx);
+                        this.toast("前面アプリを入力しました", false, cx);
+                    } else {
+                        this.toast(
+                            "取得できませんでした。ボタンを押したあと対象アプリに切り替えてください",
+                            true,
+                            cx,
+                        );
+                    }
+                });
+            },
+        )
+        .detach();
+    }
+
     /// 保存プロファイルを今すぐ適用する (受理できない分は保留キューへ)。
     /// 対象デバイスが複数あるバンドルは全デバイスへ流す。
     pub fn apply_profile(&mut self, pi: usize, cx: &mut Context<Self>) {
@@ -700,17 +741,15 @@ impl Shell {
                     ))
                     .child(ui::button(
                         "proc-capture",
-                        "前面を取得",
+                        if self.auto_form.capturing_foreground {
+                            "切替待ち…"
+                        } else {
+                            "前面を取得"
+                        },
                         Some("scan"),
                         Btn::Ghost,
                         cx,
-                        move |this, w, cx| {
-                            if let Some(exe) = procmon::foreground_app_path() {
-                                this.set_input("auto-proc-name", &exe, w, cx);
-                            } else {
-                                this.toast("前面アプリを取得できません", true, cx);
-                            }
-                        },
+                        |this, w, cx| this.capture_foreground(w, cx),
                     )),
             ))
             .child(ui::row(
